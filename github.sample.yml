@@ -1,0 +1,68 @@
+name: Deep PR Review
+
+on:
+  pull_request:
+    types: [opened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'PR number to review'
+        required: true
+        type: number
+
+jobs:
+  review:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: write
+
+    steps:
+      - name: Resolve PR number
+        id: pr
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "number=${{ inputs.pr_number }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "number=${{ github.event.pull_request.number }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: refs/pull/${{ steps.pr.outputs.number }}/head
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Copilot CLI
+        run: npm install -g @github/copilot
+
+      - name: Build prompt
+        id: prompt
+        run: |
+          PROMPT="Use the /deep-review skill to review PR #${{ steps.pr.outputs.number }} in ${{ github.repository }}. It is checked out locally. Take into consideration all existing comments, replies, and review threads."
+          PROMPT="${PROMPT} Submit one review using add_comment_to_pending_review for inline comments and pull_request_review_write to submit. In the review body, start with your overall assessment of the change. Then list any blocking issues as a checklist under \"## 🚫 Blocking Issues\", and suggestions under \"## 💡 Suggestions\". Keep the body crisp. Inline comments should be detailed."
+          PROMPT="${PROMPT} Submit as REQUEST_CHANGES if there are blocking issues (correctness or security only), otherwise COMMENT."
+          {
+            echo "prompt<<EOF"
+            echo "$PROMPT"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Run deep review
+        env:
+          COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+          REVIEW_PROMPT: ${{ steps.prompt.outputs.prompt }}
+        run: |
+          copilot -p "$REVIEW_PROMPT" \
+            --model gpt-5.5 \
+            --reasoning-effort high \
+            --allow-all \
+            --autopilot \
+            --add-github-mcp-tool pull_request_review_write \
+            --add-github-mcp-tool add_comment_to_pending_review
